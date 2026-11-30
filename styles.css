@@ -461,6 +461,7 @@ input:focus-visible {
 }
 
 .lesson-card {
+  position: relative;
   display: grid;
   grid-template-columns: 68px minmax(0, 1fr);
   gap: 15px;
@@ -469,6 +470,14 @@ input:focus-visible {
   border-radius: 20px;
   background: rgba(255, 255, 255, 0.95);
   box-shadow: 0 8px 24px rgba(28, 55, 105, 0.055);
+  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.lesson-card--active {
+  border-color: rgba(36, 87, 214, 0.62);
+  background: linear-gradient(135deg, #ffffff, #eef3ff);
+  box-shadow: 0 12px 30px rgba(36, 87, 214, 0.18), inset 4px 0 0 var(--primary);
+  transform: translateY(-1px);
 }
 
 .lesson-time {
@@ -486,6 +495,19 @@ input:focus-visible {
 .lesson-time span {
   color: var(--muted);
   font-size: 0.75rem;
+}
+
+.lesson-time .lesson-live-badge {
+  width: fit-content;
+  margin-top: 7px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  color: #fff;
+  background: var(--primary);
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
 }
 
 .lesson-content {
@@ -513,6 +535,14 @@ input:focus-visible {
   gap: 7px 12px;
   color: var(--muted);
   font-size: 0.81rem;
+}
+
+.lesson-exit {
+  flex-basis: 100%;
+  margin-top: 2px;
+  color: #284a91;
+  font-weight: 750;
+  line-height: 1.35;
 }
 
 .lesson-empty {

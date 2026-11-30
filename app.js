@@ -1,6 +1,6 @@
 const CONFIG = {
-  spreadsheetId: "1DR2RL5bXHbElkW3DfAdExU9wEGMenpS2w62MQHB3p1s",
-  schools: [{ id: "ЦО", name: "ЦО" }],
+  spreadsheetId: "1L1xCNb2M_TsBcoZOAzsguOvx50jN94aq5rn8BkKADns",
+  schools: [{ id: "ЦО", name: 'МБОУ "ЦО"' }],
   days: [
     { key: "понедельник", short: "Пн", title: "Понедельник", jsDay: 1 },
     { key: "вторник", short: "Вт", title: "Вторник", jsDay: 2 },
@@ -25,6 +25,7 @@ const NATIVE_NOTIFICATION_ID = 11001;
 
 const state = {
   dataByDay: new Map(),
+  evacuationExitsByRoom: new Map(),
   profile: readProfile(),
   selectedDayKey: getInitialDayKey(),
   settingsMode: false,
@@ -76,21 +77,32 @@ for (const input of document.querySelectorAll('input[name="role"]')) {
 
 bootstrap();
 
+window.setInterval(() => {
+  if (!elements.mainScreen.hidden && state.profile && state.dataByDay.size) {
+    renderSchedule();
+  }
+}, 30_000);
+
 async function bootstrap() {
   clearNotificationTimer();
   showOnly(elements.loadingScreen);
 
   try {
     const school = CONFIG.schools[0];
-    const sheets = await Promise.all(
-      CONFIG.days.map(async (day) => {
+    const [sheets, exitsTable] = await Promise.all([
+      Promise.all(CONFIG.days.map(async (day) => {
         const sheetName = `${school.id}_${day.key}`;
         const table = await loadGoogleSheet(sheetName);
         return [day.key, normalizeScheduleTable(table, sheetName)];
-      }),
-    );
+      })),
+      loadGoogleSheet(`${school.id}_выходы`),
+    ]);
 
     state.dataByDay = new Map(sheets);
+    state.evacuationExitsByRoom = normalizeEvacuationExits(
+      exitsTable,
+      `${school.id}_выходы`,
+    );
     populateSchoolOptions();
     populateProfileOptions();
 
@@ -199,6 +211,53 @@ function normalizeScheduleTable(table, sheetName) {
     });
 
   return { sheetName, classes, lessons };
+}
+
+function normalizeEvacuationExits(table, sheetName) {
+  let headers = table.headers;
+  let rows = table.rows;
+
+  if (!isExitHeaderRow(headers) && isExitHeaderRow(rows[0])) {
+    headers = rows[0].map((value) => String(value).trim());
+    rows = rows.slice(1);
+  }
+
+  if (!isExitHeaderRow(headers)) {
+    throw new Error(
+      `В листе «${sheetName}» должны быть колонки «Эвакуационный выход» и «Кабинеты».`,
+    );
+  }
+
+  const exitsByRoom = new Map();
+  for (const row of rows) {
+    const exitName = String(row[0] || "").trim();
+    const roomsText = String(row[1] || "").trim();
+    if (!exitName && !roomsText) continue;
+    if (!exitName || !roomsText) continue;
+
+    const rooms = roomsText
+      .split(",")
+      .map(normalizeRoom)
+      .filter(Boolean);
+
+    for (const room of rooms) {
+      const exits = exitsByRoom.get(room) || [];
+      if (!exits.includes(exitName)) exits.push(exitName);
+      exitsByRoom.set(room, exits);
+    }
+  }
+
+  return exitsByRoom;
+}
+
+function isExitHeaderRow(values) {
+  if (!Array.isArray(values)) return false;
+  return String(values[0] || "").trim().toLocaleLowerCase("ru").includes("выход")
+    && String(values[1] || "").trim().toLocaleLowerCase("ru").includes("кабинет");
+}
+
+function normalizeRoom(value) {
+  return String(value || "").trim().toLocaleLowerCase("ru");
 }
 
 function parseLessonLabel(value, sheetName, rowNumber) {
@@ -384,7 +443,7 @@ function renderSchedule() {
   dayData.lessons.forEach((lesson, lessonIndex) => {
     const entries = getLessonEntries(lesson, profile);
     if (entries.length) visibleLessonCount += 1;
-    elements.scheduleList.append(createLessonCard(lesson, entries));
+    elements.scheduleList.append(createLessonCard(lesson, entries, isLessonActive(day, lesson)));
 
     const longBreakIndex = breaks.findIndex((item) => item.afterLessonIndex === lessonIndex);
     if (longBreakIndex >= 0) {
@@ -415,9 +474,10 @@ function getLessonEntries(lesson, profile) {
     .map(([className, cell]) => ({ ...cell, className }));
 }
 
-function createLessonCard(lesson, entries) {
+function createLessonCard(lesson, entries, isActive) {
   const card = document.createElement("article");
-  card.className = "lesson-card";
+  card.className = `lesson-card${isActive ? " lesson-card--active" : ""}`;
+  if (isActive) card.setAttribute("aria-current", "time");
 
   const time = document.createElement("div");
   time.className = "lesson-time";
@@ -429,6 +489,13 @@ function createLessonCard(lesson, entries) {
   const number = document.createElement("span");
   number.textContent = `${lesson.number} урок`;
   time.append(start, end, number);
+
+  if (isActive) {
+    const liveBadge = document.createElement("span");
+    liveBadge.className = "lesson-live-badge";
+    liveBadge.textContent = "Сейчас";
+    time.append(liveBadge);
+  }
 
   const content = document.createElement("div");
   content.className = "lesson-content";
@@ -454,7 +521,13 @@ function createLessonCard(lesson, entries) {
       detail.textContent = state.profile.role === "teacher"
         ? `Класс: ${entry.className}`
         : entry.teacher;
-      meta.append(room, detail);
+      const exits = state.evacuationExitsByRoom.get(normalizeRoom(entry.room)) || [];
+      const exit = document.createElement("span");
+      exit.className = "lesson-exit";
+      exit.textContent = exits.length
+        ? `🧭 ${exits.length === 1 ? "Эвакуационный выход" : "Эвакуационные выходы"}: ${exits.join(", ")}`
+        : "🧭 Эвакуационный выход: не указан";
+      meta.append(room, detail, exit);
       block.append(subject, meta);
       content.append(block);
     }
@@ -474,16 +547,25 @@ function createBreakCard(longBreak, index, isTarget) {
 
   const text = document.createElement("div");
   const title = document.createElement("strong");
-  title.textContent = index === 0
-    ? "Первая большая перемена"
-    : index === 1
-      ? "Вторая большая перемена"
-      : "Большая перемена";
+  title.textContent = isTarget
+    ? "🍽️ Обеденный перерыв"
+    : index === 0
+      ? "Первая большая перемена"
+      : index === 1
+        ? "Вторая большая перемена"
+        : "Большая перемена";
   const detail = document.createElement("span");
-  detail.textContent = `${longBreak.start}–${longBreak.end} · ${longBreak.duration} минут${isTarget ? " · ваша" : ""}`;
+  detail.textContent = `${longBreak.start}–${longBreak.end} · ${longBreak.duration} минут`;
   text.append(title, detail);
   card.append(dot, text);
   return card;
+}
+
+function isLessonActive(day, lesson, now = new Date()) {
+  if (!day || day.jsDay !== now.getDay()) return false;
+  const currentMinutes = now.getHours() * 60 + now.getMinutes();
+  return currentMinutes >= timeToMinutes(lesson.start)
+    && currentMinutes < timeToMinutes(lesson.end);
 }
 
 function getLongBreaks(lessons) {
@@ -522,9 +604,7 @@ function renderNotificationCard() {
   const breaks = todayData ? getLongBreaks(todayData.lessons) : [];
   const targetIndex = profile.isBeneficiary ? 0 : 1;
   const targetBreak = breaks[targetIndex];
-  const groupName = profile.isBeneficiary ? "льготников" : "остальных учеников";
-
-  elements.notificationTitle.textContent = `Большая перемена для ${groupName}`;
+  elements.notificationTitle.textContent = "🍽️ Обеденный перерыв";
 
   if (!todayKey) {
     elements.notificationText.textContent = "Сегодня выходной. Уведомление не планируется.";
@@ -539,7 +619,7 @@ function renderNotificationCard() {
   }
 
   const notifyAt = minutesToTime(timeToMinutes(targetBreak.start) - CONFIG.notifyBeforeMinutes);
-  const baseText = `Перемена начнётся в ${targetBreak.start}. Уведомление — в ${notifyAt}.`;
+  const baseText = `Обеденный перерыв начнётся в ${targetBreak.start}. Уведомление — в ${notifyAt}.`;
 
   if (getNativeLocalNotifications()) {
     void scheduleNativeNotification(targetBreak, notifyAt, baseText);
@@ -571,8 +651,8 @@ function renderNotificationCard() {
 
   elements.notificationText.textContent = `${baseText} В браузере страница должна оставаться открытой.`;
   state.notificationTimer = window.setTimeout(() => {
-    new Notification("Скоро большая перемена", {
-      body: `Большая перемена начнётся в ${targetBreak.start}.`,
+    new Notification("Скоро обеденный перерыв", {
+      body: `Обеденный перерыв начнётся в ${targetBreak.start}.`,
       tag: "school-long-break",
     });
   }, delay);
@@ -629,8 +709,8 @@ async function scheduleNativeNotification(targetBreak, notifyAt, baseText) {
     const result = await nativeNotifications.schedule({
       notifications: [{
         id: NATIVE_NOTIFICATION_ID,
-        title: "Скоро большая перемена",
-        body: `Большая перемена начнётся в ${targetBreak.start}.`,
+        title: "Скоро обеденный перерыв",
+        body: `Обеденный перерыв начнётся в ${targetBreak.start}.`,
         schedule: { at: targetDate, allowWhileIdle: true },
         foreground: true,
         isExactNotification: true,
